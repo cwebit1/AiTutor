@@ -222,6 +222,21 @@ class TestEstrai:
         assert os.path.isdir(r2.cartella_principale)
         assert r1.cartella_principale != r2.cartella_principale
 
+    def test_autotest_processo_separato(self):
+        """Lancia scripts/finestra.py --autotest in un processo separato e
+        controlla che esca con codice 0."""
+        script = os.path.join(PROJECT_ROOT, "scripts", "finestra.py")
+        env = os.environ.copy()
+        completed = subprocess.run(
+            [sys.executable, script, "--autotest"],
+            cwd=PROJECT_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert completed.returncode == 0, completed.stderr
+
 
 class TestPrelettura:
     def test_rileva_capitoli_con_toc(self, tmp_path):

@@ -7,17 +7,34 @@ argomenti.
 
 from __future__ import annotations
 
+import io
 import json
 import os
+import shutil
+import struct
+import sys
 import tempfile
 import threading
 import tkinter as tk
+import zlib
+import pymupdf as fitz
 from tkinter import ttk, filedialog, messagebox
 from datetime import datetime
+
+# Nell'exe senza console (PyInstaller --windowed) sys.stdout e sys.stderr
+# possono essere None: ogni print farebbe crashare l'app. Sostituiscili con
+# un flusso nullo prima di importare il motore, che all'import stampa un
+# suggerimento su pymupdf_layout. Gli errori veri vengono scritti su file
+# con _scrivi_autotest_log, non su stdout/stderr.
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w")
 
 try:  # eseguita come script dentro scripts/
     from estrai_pdf import (
         EstrazioneErrore,
+        estrai_headless,
         rileva_capitoli,
         testo_pagina,
         immagini_pagina,
@@ -31,6 +48,7 @@ try:  # eseguita come script dentro scripts/
 except ImportError:  # eseguita come modulo scripts.finestra
     from scripts.estrai_pdf import (  # type: ignore
         EstrazioneErrore,
+        estrai_headless,
         rileva_capitoli,
         testo_pagina,
         immagini_pagina,
@@ -691,6 +709,116 @@ class FinestraApp:
         )
 
 
+def _safe_print(msg: str) -> None:
+    """Stampa solo se stdout esiste: nell'exe senza console e' None."""
+    try:
+        if sys.stdout is not None:
+            print(msg)
+    except Exception:
+        pass
+
+
+def _scrivi_autotest_log(messaggio: str) -> None:
+    try:
+        cartella = os.path.join(_APPDATA, "AiTutor")
+        os.makedirs(cartella, exist_ok=True)
+        with open(os.path.join(cartella, "autotest.log"), "a", encoding="utf-8") as f:
+            f.write(messaggio + "\n")
+    except Exception:
+        pass
+
+
+def autotest() -> int:
+    """Autotest senza finestra: genera un PDF di prova (2 capitoli, 1 immagine),
+    lo estrae col motore, verifica capitolo.md / immagini/ / complessivo.md,
+    pulisce la cartella temporanea, restituisce 0 o 1."""
+    tmp = tempfile.mkdtemp(prefix="aitutor_autotest_")
+    codice = 0
+    try:
+        pdf_path = os.path.join(tmp, "prova.pdf")
+        png_path = os.path.join(tmp, "img.png")
+
+        # Immagine di prova (PNG minimo RGB a tinta unita).
+        w, h = 200, 200
+        color = (0, 128, 255)
+        row = b"\x00" + bytes(color) * w
+        raw = b"".join(row for _ in range(h))
+        compresso = zlib.compress(raw, 6)
+
+        def chunk(tipo: bytes, dati: bytes) -> bytes:
+            c = struct.pack(">I", len(dati)) + tipo + dati
+            crc = struct.pack(">I", zlib.crc32(c[4:]) & 0xFFFFFFFF)
+            return c + crc
+
+        png = (
+            b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", compresso)
+            + chunk(b"IEND", b"")
+        )
+        with open(png_path, "wb") as f:
+            f.write(png)
+
+        doc = fitz.open()
+        pagina = doc.new_page()
+        pagina.insert_text((72, 72), "Capitolo Uno", fontsize=20)
+        pagina.insert_text((72, 100), "Testo capitolo uno.")
+        pagina.insert_image(fitz.Rect(72, 140, 272, 340), filename=png_path)
+        pagina2 = doc.new_page()
+        pagina2.insert_text((72, 72), "Capitolo Due", fontsize=20)
+        pagina2.insert_text((72, 100), "Testo capitolo due.")
+        doc.set_toc([[1, "Capitolo Uno", 1], [1, "Capitolo Due", 3]])
+        doc.save(pdf_path)
+        doc.close()
+
+        workdir = os.path.join(tmp, "lavoro")
+        os.makedirs(workdir, exist_ok=True)
+
+        # Nell'exe senza console stdout/stderr sono None: una stampa di una
+        # libreria (es. pymupdf4llm) non deve far crashare l'app.
+        vecchio_stdout, vecchio_stderr = sys.stdout, sys.stderr
+        sys.stdout = sys.stderr = io.StringIO()
+        try:
+            res = estrai_headless(pdf_path, workdir)
+        except EstrazioneErrore as exc:
+            sys.stdout, sys.stderr = vecchio_stdout, vecchio_stderr
+            _safe_print(f"AUTOTEST KO: {exc}")
+            _scrivi_autotest_log(f"AUTOTEST KO: {exc}")
+            return 1
+        finally:
+            sys.stdout, sys.stderr = vecchio_stdout, vecchio_stderr
+
+        main_dir = res.cartella_principale
+        ok = True
+        if not os.path.isfile(os.path.join(main_dir, "complessivo.md")):
+            ok = False
+            _safe_print("AUTOTEST KO: manca complessivo.md")
+        trovato_capitolo = False
+        for nome in os.listdir(main_dir):
+            cartella = os.path.join(main_dir, nome)
+            cm = os.path.join(cartella, "capitolo.md")
+            immagini_dir = os.path.join(cartella, "immagini")
+            if os.path.isdir(cartella) and os.path.isfile(cm):
+                trovato_capitolo = True
+                if not os.path.isdir(immagini_dir):
+                    ok = False
+                    _safe_print(f"AUTOTEST KO: manca immagini/ in {nome}")
+        if not trovato_capitolo:
+            ok = False
+            _safe_print("AUTOTEST KO: nessun capitolo trovato")
+
+        codice = 0 if ok else 1
+        if ok:
+            _safe_print("AUTOTEST OK")
+        return codice
+    except Exception as exc:  # pragma: no cover - difensivo
+        _safe_print(f"AUTOTEST KO: eccezione {exc}")
+        _scrivi_autotest_log(f"AUTOTEST KO: eccezione {exc}")
+        return 1
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def fitz_open(path: str):
     import pymupdf as fitz
     return fitz.open(path)
@@ -705,4 +833,6 @@ def apri_finestra() -> None:
 
 
 if __name__ == "__main__":
+    if "--autotest" in sys.argv:
+        sys.exit(autotest())
     apri_finestra()
