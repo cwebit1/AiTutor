@@ -1,11 +1,15 @@
 import os
 import struct
+import subprocess
+import sys
 import zlib
 
 import fitz
 import pytest
 
 from estrai_pdf import estrai_headless, EstrazioneErrore
+
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _png(w: int, h: int, color=(255, 0, 0)) -> bytes:
@@ -186,6 +190,22 @@ class TestEstrai:
         with pytest.raises(EstrazioneErrore) as e:
             estrai_headless(pdf, str(tmp_path))
         assert "password" in str(e.value).lower()
+
+    def test_finestra_si_apre_senza_errori(self, tmp_path):
+        """Lancia davvero scripts/estrai_pdf.py in un processo separato e
+        controlla che la finestra si apra senza errori."""
+        script = os.path.join(PROJECT_ROOT, "scripts", "estrai_pdf.py")
+        env = os.environ.copy()
+        env["AITUTOR_FINESTRA_TEST"] = "1"
+        completed = subprocess.run(
+            [sys.executable, script],
+            cwd=PROJECT_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert completed.returncode == 0, completed.stderr
 
     def test_main_già_esistente(self, tmp_path):
         pdf = _make_pdf(tmp_path, "a.pdf", ["Testo."])

@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Tuple
 
-import fitz  # PyMuPDF
+import pymupdf as fitz  # PyMuPDF
 import pymupdf4llm
 
 ProgressCallback = Callable[[int, int, str], None]
@@ -410,6 +410,9 @@ if __name__ == "__main__":
         for a in res.avvisi:
             print("AVVISO:", a)
     else:
-        from scripts.finestra import apri_finestra  # type: ignore
+        try:  # eseguito come script dentro scripts/
+            from finestra import apri_finestra
+        except ImportError:  # eseguito come modulo scripts.estrai_pdf
+            from scripts.finestra import apri_finestra  # type: ignore
 
         apri_finestra()

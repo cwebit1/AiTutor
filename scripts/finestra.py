@@ -16,9 +16,8 @@ try:  # eseguita come script dentro scripts/
 except ImportError:  # eseguita come modulo scripts.finestra
     from scripts.estrai_pdf import estrai, EstrazioneErrore  # type: ignore
 
-CONFIG_FILE = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".workdir.json"
-)
+_APPDATA = os.environ.get("APPDATA") or os.path.expanduser("~")
+CONFIG_FILE = os.path.join(_APPDATA, "AiTutor", "workdir.json")
 
 
 def _carica_workdir() -> str:
@@ -35,6 +34,7 @@ def _carica_workdir() -> str:
 
 def _salva_workdir(percorso: str) -> None:
     try:
+        os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
         with open(CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump({"workdir": percorso}, f, ensure_ascii=False, indent=2)
     except Exception:
@@ -92,7 +92,7 @@ class FinestraEstrazione:
     def _scegli_pdf(self) -> None:
         percorso = filedialog.askopenfilename(
             title="Seleziona un PDF",
-            filetypes=[("PDF", "*.pdf"), ("Tutti i file", "*.*")],
+            filetypes=[("PDF", "*.pdf")],
         )
         if not percorso:
             return
@@ -164,7 +164,7 @@ class FinestraEstrazione:
         self.cartella_risultato = risultato.cartella_principale
         _salva_workdir(self.workdir_var.get())
         self.btn_apri.state(["!disabled"])
-        parti = [f"Estraizione completata.\nCapitoli: {risultato.capitoli}", f"Immagini: {risultato.immagini}"]
+        parti = [f"Estrazione completata.\nCapitoli: {risultato.capitoli}", f"Immagini: {risultato.immagini}"]
         if risultato.avvisi:
             parti.append("\nAvvisi:\n" + "\n".join(f"• {a}" for a in risultato.avvisi))
         messagebox.showinfo("AiTutor - Completato", "\n".join(parti))
@@ -180,6 +180,8 @@ class FinestraEstrazione:
 
 def apri_finestra() -> None:
     root = tk.Tk()
+    if os.environ.get("AITUTOR_FINESTRA_TEST"):
+        root.after(200, root.destroy)
     FinestraEstrazione(root)
     root.mainloop()
 
