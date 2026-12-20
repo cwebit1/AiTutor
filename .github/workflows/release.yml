@@ -32,9 +32,10 @@ jobs:
         run: pyinstaller AiTutor.spec --clean --noconfirm
 
       - name: Autotest sull'exe
+        shell: pwsh
         run: |
-          dist\AiTutor.exe --autotest
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $p = Start-Process dist\AiTutor.exe -ArgumentList "--autotest" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { exit 1 }
 
       - name: Calcola SHA-256
         run: |
