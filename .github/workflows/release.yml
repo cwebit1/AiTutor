@@ -1,0 +1,73 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.15
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.15"
+
+      - name: Install dipendenze
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Esegui i test
+        run: pytest
+
+      - name: Costruisce l'exe (PyInstaller)
+        run: pyinstaller AiTutor.spec --clean --noconfirm
+
+      - name: Autotest sull'exe
+        run: |
+          dist\AiTutor.exe --autotest
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Calcola SHA-256
+        run: |
+          Get-FileHash dist\AiTutor.exe -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash)  AiTutor.exe" } |
+            Set-Content dist\AiTutor.exe.sha256
+
+      - name: Carica artifact exe + sha256
+        uses: actions/upload-artifact@v4
+        with:
+          name: aitutor-release
+          path: |
+            dist/AiTutor.exe
+            dist/AiTutor.exe.sha256
+
+  release:
+    needs: test-and-build
+    runs-on: windows-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - name: Scarica artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: aitutor-release
+          path: dist
+
+      - name: Crea la GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" \
+            dist/AiTutor.exe dist/AiTutor.exe.sha256 \
+            --title "${{ github.ref_name }}" \
+            --generate-notes
