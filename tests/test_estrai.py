@@ -7,7 +7,13 @@ import zlib
 import fitz
 import pytest
 
-from estrai_pdf import estrai_headless, EstrazioneErrore
+from estrai_pdf import (
+    estrai_headless, EstrazioneErrore,
+    rileva_capitoli, testo_pagina as pagina_testo, immagini_pagina,
+    estrai_capitolo_into_main, scrivi_complessivo,
+    capitoli_esistenti, prossimo_numero, leggi_frontmatter,
+    CapitoloInfo, ImmagineInfo,
+)
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -215,3 +221,137 @@ class TestEstrai:
         assert os.path.isdir(r1.cartella_principale)
         assert os.path.isdir(r2.cartella_principale)
         assert r1.cartella_principale != r2.cartella_principale
+
+
+class TestPrelettura:
+    def test_rileva_capitoli_con_toc(self, tmp_path):
+        pdf = _make_pdf(
+            tmp_path, "a.pdf",
+            ["Intro", "Cap uno p1", "Cap uno p2", "Cap due"],
+            toc=[[1, "Capitolo Uno", 2], [1, "Capitolo Due", 4]],
+        )
+        caps, avviso = rileva_capitoli(pdf)
+        assert len(caps) == 2
+        assert caps[0] == CapitoloInfo("Capitolo Uno", 1, 2, "toc")
+        assert caps[1] == CapitoloInfo("Capitolo Due", 3, 3, "toc")
+        assert avviso is None
+
+    def test_rileva_capitoli_senza_toc(self, tmp_path):
+        pdf = _make_pdf(
+            tmp_path, "b.pdf",
+            ["Testo A", "Testo A cont.", "Testo B", "Testo B cont."],
+            titoli={0: "Capitolo A", 2: "Capitolo B"},
+        )
+        caps, avviso = rileva_capitoli(pdf)
+        assert len(caps) == 2
+        assert caps[0].titolo == "Capitolo A"
+        assert caps[0].start == 0
+        assert caps[1].titolo == "Capitolo B"
+        assert caps[1].start == 2
+        assert caps[0].origine == "titoli"
+        assert "segnalibro" in avviso
+
+    def test_rileva_capitoli_unico(self, tmp_path):
+        pdf = _make_pdf(tmp_path, "c.pdf", ["Solo paragrafo piccolo."])
+        caps, avviso = rileva_capitoli(pdf)
+        assert len(caps) == 1
+        assert caps[0].titolo == "Capitolo 1"
+        assert caps[0].start == 0
+        assert caps[0].end == 0
+        assert "Nessun titolo rilevato" in avviso
+
+    def test_testo_pagina(self, tmp_path):
+        pdf = _make_pdf(tmp_path, "d.pdf", ["Prima pagina", "Seconda pagina"])
+        doc = fitz.open(pdf)
+        try:
+            t = pagina_testo(doc, 0)
+            assert "Prima pagina" in t
+            t2 = pagina_testo(doc, 1)
+            assert "Seconda pagina" in t2
+        finally:
+            doc.close()
+
+    def test_immagini_pagina_scarta_piccole_e_dup(self, tmp_path):
+        png_grande = os.path.join(tmp_path, "g.png")
+        png_piccolo = os.path.join(tmp_path, "p.png")
+        _salva_png(png_grande, 200, 200)
+        _salva_png(png_piccolo, 50, 50)
+        pdf = _make_pdf(
+            tmp_path, "e.pdf", ["Pagina"],
+            immagini={0: [(72, 140, 200, 200, png_grande), (72, 360, 50, 50, png_piccolo)]},
+        )
+        doc = fitz.open(pdf)
+        try:
+            infos = immagini_pagina(doc, doc[0], tmp_path, set())
+            assert len(infos) == 1
+            assert infos[0].larghezza == 200
+            assert infos[0].ref == "![immagine](immagini/" + infos[0].nome + ")"
+            assert isinstance(infos[0], ImmagineInfo)
+        finally:
+            doc.close()
+
+    def test_estrai_capitolo_into_main_frontmatter(self, tmp_path):
+        pdf = _make_pdf(tmp_path, "f.pdf", ["Testo capitolo.", "Altro testo."])
+        main_dir = os.path.join(tmp_path, "main")
+        doc = fitz.open(pdf)
+        try:
+            cartella, n = estrai_capitolo_into_main(
+                doc, "f.pdf", "Il Mio Capitolo", 0, 1, main_dir, 1,
+                "2027-02-15", set(), set(),
+            )
+        finally:
+            doc.close()
+        assert os.path.isdir(cartella)
+        assert cartella.endswith(os.path.join("main", "01 - Il Mio Capitolo"))
+        cm = os.path.join(cartella, "capitolo.md")
+        testo = open(cm, encoding="utf-8").read()
+        assert testo.startswith("---\n")
+        assert "capitolo: Il Mio Capitolo" in testo
+        assert "pdf: f.pdf" in testo
+        assert "pagine: 1-2" in testo
+        assert "sessione: 2027-02-15" in testo
+        assert "# Il Mio Capitolo" in testo
+        assert "Testo capitolo." in testo
+
+    def test_estrai_capitolo_senza_sessione(self, tmp_path):
+        pdf = _make_pdf(tmp_path, "g.pdf", ["Solo testo."])
+        main_dir = os.path.join(tmp_path, "main")
+        doc = fitz.open(pdf)
+        try:
+            estrai_capitolo_into_main(
+                doc, "g.pdf", "Cap", 0, 0, main_dir, 1, None, set(), set(),
+            )
+        finally:
+            doc.close()
+        cm = os.path.join(main_dir, "01 - Cap", "capitolo.md")
+        testo = open(cm, encoding="utf-8").read()
+        assert "sessione:" not in testo
+
+    def test_prossimo_numero_e_complessivo(self, tmp_path):
+        main_dir = os.path.join(tmp_path, "main")
+        os.makedirs(main_dir)
+        for n, tit in [("01 - Alfa", "Alfa"), ("02 - Beta", "Beta")]:
+            c = os.path.join(main_dir, n)
+            os.makedirs(os.path.join(c, "immagini"))
+            open(os.path.join(c, "capitolo.md"), "w", encoding="utf-8").write(
+                "---\ncapitolo: " + tit + "\npdf: x.pdf\npagine: 1-1\n---\n\n# " + tit + "\n"
+            )
+        assert prossimo_numero(main_dir) == 3
+        scrivi_complessivo(main_dir)
+        comp = open(os.path.join(main_dir, "complessivo.md"), encoding="utf-8").read()
+        assert "## Alfa" in comp and "## Beta" in comp
+        assert comp.count("Vedi [") == 2
+
+    def test_capitoli_esistenti(self, tmp_path):
+        main_dir = os.path.join(tmp_path, "main")
+        os.makedirs(main_dir)
+        c = os.path.join(main_dir, "01 - Alfa")
+        os.makedirs(os.path.join(c, "immagini"))
+        open(os.path.join(c, "capitolo.md"), "w", encoding="utf-8").write(
+            "---\ncapitolo: Alfa\npdf: libro.pdf\npagine: 1-1\n---\n\n# Alfa\n"
+        )
+        esistenti = capitoli_esistenti(main_dir)
+        assert len(esistenti) == 1
+        assert esistenti[0]["cartella"] == "01 - Alfa"
+        assert esistenti[0]["titolo"] == "Alfa"
+        assert esistenti[0]["pdf"] == "libro.pdf"

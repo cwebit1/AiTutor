@@ -17,6 +17,26 @@ import pymupdf4llm
 ProgressCallback = Callable[[int, int, str], None]
 
 
+@dataclass
+class CapitoloInfo:
+    """Capitolo rilevato in prelettura: titolo, pagine di inizio e fine (0-based, inclusi), origine."""
+    titolo: str
+    start: int
+    end: int
+    origine: str = "toc"
+
+
+@dataclass
+class ImmagineInfo:
+    """Immagine rilevata in una pagina, pronta per essere mostrata e scelta."""
+    nome: str
+    dati: bytes
+    larghezza: int
+    altezza: int
+    digest: str
+    ref: str  # riferimento markdown da inserire nel testo solo se allegata
+
+
 class EstrazioneErrore(Exception):
     """Errore di estrazione con messaggio già in italiano per l'utente."""
 
@@ -87,13 +107,13 @@ def _pulizia(testo: str) -> str:
     return testo.strip()
 
 
-def _estrait_immagini(doc: fitz.Document, pagina: fitz.Page, cartella_img: str,
-                      viste: set) -> List[str]:
+def immagini_pagina(doc: fitz.Document, pagina: fitz.Page, cartella_img: str,
+                    viste: set) -> List[ImmagineInfo]:
     """Estrae le immagini di una pagina. Scarta quelle piccole e i doppioni.
 
-    Restituisce i riferimenti markdown da inserire nel testo.
+    Restituisce le info di ogni immagine valida (con riferimento markdown).
     """
-    refs: List[str] = []
+    infos: List[ImmagineInfo] = []
     for im in pagina.get_images(full=True):
         xref = int(im[0])
         larghezza = int(im[2])
@@ -114,8 +134,11 @@ def _estrait_immagini(doc: fitz.Document, pagina: fitz.Page, cartella_img: str,
         percorso = os.path.join(cartella_img, nome)
         with open(percorso, "wb") as f:
             f.write(dati)
-        refs.append(f"![immagine](immagini/{nome})")
-    return refs
+        infos.append(ImmagineInfo(
+            nome=nome, dati=dati, larghezza=larghezza, altezza=altezza,
+            digest=digest, ref=f"![immagine](immagini/{nome})",
+        ))
+    return infos
 
 
 def _rimuovi_ripetuti(testi_per_pagina: List[str]) -> List[str]:
@@ -166,7 +189,7 @@ def _toc_capitoli(doc: fitz.Document) -> List[Tuple[str, int]]:
     return unici
 
 
-def _testo_pagina(doc: fitz.Document, numero: int) -> str:
+def testo_pagina(doc: fitz.Document, numero: int) -> str:
     """Markdown di una pagina tramite il motore pymupdf4llm."""
     try:
         md = pymupdf4llm.to_markdown(doc, pages=[numero])
@@ -314,7 +337,7 @@ def estrai(pdf_path: str, root_dir: str,
     raw: List[str] = []
     for numero in range(totale_pagine):
         avanza(numero, totale_pagine, f"Lettura pagina {numero + 1} di {totale_pagine}")
-        raw.append(_testo_pagina(doc, numero))
+        raw.append(testo_pagina(doc, numero))
     senza_ripetuti = _rimuovi_ripetuti(raw)
     testi: List[str] = [_pulizia(t) for t in senza_ripetuti]
 
@@ -358,8 +381,9 @@ def estrai(pdf_path: str, root_dir: str,
         for numero in range(start_page, end_page):
             avanza(numero, totale_pagine,
                    f"Capitolo {indice + 1} / {len(capitoli)} - pagina {numero + 1} di {totale_pagine}")
-            refs_img = _estrait_immagini(doc, doc[numero], cartella_img, viste)
-            immagini_totali += len(refs_img)
+            infos_img = immagini_pagina(doc, doc[numero], cartella_img, viste)
+            immagini_totali += len(infos_img)
+            refs_img = [i.ref for i in infos_img]
             if testi[numero].strip():
                 parti.append(testi[numero])
             if refs_img:
@@ -398,6 +422,170 @@ def estrai(pdf_path: str, root_dir: str,
 def estrai_headless(pdf_path: str, root_dir: str) -> EstrazioneResult:
     """Entry point headless (senza finestra)."""
     return estrai(pdf_path, root_dir)
+
+
+def _frontmatter(capitolo: str, pdf: str, pagine: str,
+                 sessione: str | None) -> str:
+    """Frontmatter YAML minimale scritto in testa a ogni capitolo.md."""
+    righe = [
+        f"capitolo: {capitolo}",
+        f"pdf: {pdf}",
+        f"pagine: {pagine}",
+    ]
+    if sessione:
+        righe.append(f"sessione: {sessione}")
+    return "---\n" + "\n".join(righe) + "\n---\n\n"
+
+
+def leggi_frontmatter(percorso: str) -> dict:
+    """Legge il frontmatter YAML minimale di un capitolo.md (nessuna dipendenza)."""
+    dati: dict = {}
+    try:
+        with open(percorso, "r", encoding="utf-8") as f:
+            if f.readline().strip() != "---":
+                return dati
+            righe = []
+            while True:
+                riga = f.readline()
+                if not riga or riga.strip() == "---":
+                    break
+                righe.append(riga.rstrip("\n"))
+    except Exception:
+        return dati
+    for riga in righe:
+        if ":" in riga:
+            chiave, valore = riga.split(":", 1)
+            dati[chiave.strip()] = valore.strip()
+    return dati
+
+
+def rileva_capitoli(pdf_path: str) -> tuple[List[CapitoloInfo], str | None]:
+    """Rileva i capitoli di un PDF senza estrarre nulla (prelettura).
+
+    Restituisce (capitoli, avviso). Ogni capitolo ha titolo, start/end
+    (0-based, inclusi) e origine ('toc' o 'titoli').
+    """
+    try:
+        doc = fitz.open(pdf_path)
+    except Exception as exc:
+        raise EstrazioneErrore(f"Il PDF è danneggiato e non può essere letto: {exc}")
+    try:
+        totale = len(doc)
+        if totale == 0:
+            raise EstrazioneErrore("Il PDF non contiene pagine.")
+        base = _toc_capitoli(doc)
+        if base:
+            origine = "toc"
+        else:
+            base = _titoli_capitoli(doc)
+            origine = "titoli"
+        avviso = None
+        if not base:
+            base = [("Capitolo 1", 0)]
+            avviso = "Nessun titolo rilevato: tutto il PDF in un unico capitolo."
+        elif origine == "titoli":
+            avviso = "Nessun segnalibro trovato: i capitoli sono stati rilevati dai titoli."
+        capitoli: List[CapitoloInfo] = []
+        for i, (titolo, pagina) in enumerate(base):
+            start = max(int(pagina), 0)
+            end = (base[i + 1][1] - 1) if i + 1 < len(base) else totale - 1
+            end = max(end, start)
+            capitoli.append(CapitoloInfo(
+                titolo=str(titolo), start=start, end=end, origine=origine,
+            ))
+        return capitoli, avviso
+    finally:
+        doc.close()
+
+
+def capitoli_esistenti(main_dir: str) -> List[dict]:
+    """Info dei capitoli già presenti in main (cartella, titolo, pdf)."""
+    result: List[dict] = []
+    if os.path.isdir(main_dir):
+        for nome in sorted(os.listdir(main_dir)):
+            cartella = os.path.join(main_dir, nome)
+            cm = os.path.join(cartella, "capitolo.md")
+            if os.path.isdir(cartella) and os.path.isfile(cm):
+                fm = leggi_frontmatter(cm)
+                result.append({
+                    "cartella": nome,
+                    "titolo": fm.get("capitolo") or nome,
+                    "pdf": fm.get("pdf") or "",
+                })
+    return result
+
+
+def scrivi_complessivo(main_dir: str) -> None:
+    """Ricrea complessivo.md con tutti i capitoli presenti in main."""
+    blocchi: List[str] = []
+    if os.path.isdir(main_dir):
+        for nome in sorted(os.listdir(main_dir)):
+            cartella = os.path.join(main_dir, nome)
+            cm = os.path.join(cartella, "capitolo.md")
+            if os.path.isdir(cartella) and os.path.isfile(cm):
+                titolo = leggi_frontmatter(cm).get("capitolo") or nome
+                rel = os.path.join(nome, "capitolo.md").replace("\\", "/")
+                blocchi.append(f"## {titolo}\n\nVedi [{titolo}]({rel}).")
+    complessivo = "\n\n".join(blocchi)
+    with open(os.path.join(main_dir, "complessivo.md"), "w", encoding="utf-8") as f:
+        f.write("# Tutti i capitoli\n\n" + complessivo + "\n")
+
+
+def prossimo_numero(main_dir: str) -> int:
+    """Numero progressivo successivo per una nuova cartella capitolo in main."""
+    massimo = 0
+    if os.path.isdir(main_dir):
+        for nome in os.listdir(main_dir):
+            try:
+                n = int(nome.split(" - ")[0])
+                massimo = max(massimo, n)
+            except (ValueError, IndexError):
+                continue
+    return massimo + 1
+
+
+def estrai_capitolo_into_main(
+    doc: fitz.Document,
+    pdf_nome: str,
+    titolo: str,
+    start: int,
+    end: int,
+    main_dir: str,
+    numero: int,
+    sessione: str | None,
+    immagini_scelte: set,
+    viste: set,
+) -> tuple[str, int]:
+    """Estrae un singolo capitolo in main/NN - Titolo.
+
+    Restituisce (cartella_capitolo, num_immagini_salvate).
+    immagini_scelte contiene i nomi delle immagini da allegare per questo capitolo.
+    """
+    cartella_cap = os.path.join(main_dir, f"{numero:02d} - {nome_valido(titolo)}")
+    cartella_img = os.path.join(cartella_cap, "immagini")
+    os.makedirs(cartella_img, exist_ok=True)
+
+    parti: List[str] = []
+    salvate = 0
+    for pagina in range(start, end + 1):
+        testo = testo_pagina(doc, pagina)
+        if testo.strip():
+            parti.append(testo)
+        page_refs: List[str] = []
+        for info in immagini_pagina(doc, doc[pagina], cartella_img, viste):
+            if info.nome in immagini_scelte:
+                page_refs.append(info.ref)
+                salvate += 1
+        if page_refs:
+            parti.append("\n".join(page_refs))
+
+    testo = "\n\n".join(p for p in parti if p).strip()
+    with open(os.path.join(cartella_cap, "capitolo.md"), "w", encoding="utf-8") as f:
+        f.write(_frontmatter(titolo, pdf_nome, f"{start + 1}-{end + 1}", sessione))
+        f.write("# " + titolo + "\n")
+        if testo:
+            f.write(testo + "\n")
+    return cartella_cap, salvate
 
 
 if __name__ == "__main__":
