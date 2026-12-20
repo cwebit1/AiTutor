@@ -13,7 +13,7 @@ Goal: flusso di studio, strumenti e requisiti decisi.
 Goal: da un PDF si ottengono un .md per capitolo e le immagini scelte, con un .exe scaricabile.
 - [ ] M2.1 Verificare che i PDF abbiano testo selezionabile
 - [x] M2.2 Creare il repository pubblico AiTutor
-- [ ] M2.3 Scrivere il motore di estrazione (capitoli, pulizia, immagini, complessivo.md)
+- [x] M2.3 Scrivere il motore di estrazione (capitoli, pulizia, immagini, complessivo.md)
 - [ ] M2.4 Configurare GitHub Actions per creare l'.exe nelle Release
 - [ ] M2.5 Scrivere il README con l'avviso di Windows
 

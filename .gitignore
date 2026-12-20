@@ -1,1 +1,11 @@
 .venv/
+.tmp/
+__pycache__/
+.pytest_cache/
+build/
+dist/
+*.spec
+*.pdf
+main/
+main (*)
+.workdir.json
