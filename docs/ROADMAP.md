@@ -14,6 +14,15 @@ Goal: da un PDF si ottengono un .md per capitolo e le immagini scelte, con un .e
 - [ ] M2.1 Verificare che i PDF abbiano testo selezionabile
 - [x] M2.2 Creare il repository pubblico AiTutor
 - [x] M2.3 Scrivere il motore di estrazione (capitoli, pulizia, immagini, complessivo.md)
+
+## M5 · App con interfaccia [planned]
+Goal: l'estrazione si fa da una finestra Windows con anteprima.
+- [x] M5.1 Rivedere la grafica della finestra
+- [x] M5.2 Aggiungere root di lavoro e data di sessione per ogni PDF
+- [x] M5.3 Aggiungere prelettura e capitoli creati a mano
+- [x] M5.4 Aggiungere anteprima pagina/testo e scelta immagini allega/salta
+- [ ] M5.5 Convertire e caricare tutti i PDF con l'app
+
 - [ ] M2.4 Configurare GitHub Actions per creare l'.exe nelle Release
 - [ ] M2.5 Scrivere il README con l'avviso di Windows
 
@@ -34,11 +43,3 @@ Goal: un comando esegue il ciclo di studio di un capitolo.
 - [ ] M4.4 Scrivere il comando "piano di studio" sulle date di sessione
 - [ ] M4.5 Aggiungere il link di download dell'.exe al primo avvio
 - [ ] M4.6 Confermare la grafica dei materiali e creare il Design System
-
-## M5 · App con interfaccia [planned]
-Goal: l'estrazione si fa da una finestra Windows con anteprima.
-- [ ] M5.1 Rivedere la grafica della finestra
-- [ ] M5.2 Aggiungere root di lavoro e data di sessione per ogni PDF
-- [ ] M5.3 Aggiungere prelettura e capitoli creati a mano
-- [ ] M5.4 Aggiungere anteprima pagina/testo e scelta immagini allega/salta
-- [ ] M5.5 Convertire e caricare tutti i PDF con l'app
